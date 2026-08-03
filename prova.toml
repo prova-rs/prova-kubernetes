@@ -15,5 +15,5 @@ prova = ">= 0.16"
 # a consumer would. A CONSUMER instead pins it by source — a released tag:
 #   kubernetes = { git = "https://github.com/prova-rs/prova-kubernetes", tag = "v1" }
 
-[packages]
+[dependencies]
 kubernetes = { path = "." }
