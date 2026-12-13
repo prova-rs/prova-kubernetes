@@ -1,14 +1,50 @@
 ---@meta kubernetes
---- prova-kubernetes — Prova Kubernetes Plugin.
+--- prova-kubernetes: Kubernetes helpers for Prova that need no cluster.
 ---
---- Editor-only type stub for `require("kubernetes")`: it gives consumers completion and signatures
---- and ships nothing at runtime. Keep it in sync with init.lua's public API as the plugin grows.
+--- Editor-only type stub for `require("kubernetes")`: completion and signatures for consumers,
+--- nothing at runtime. Kept in step with init.lua.
 
 local kubernetes = {}
 
---- Greet someone. Replace this with the plugin's real API.
----@param who string
----@return string
-function kubernetes.greet(who) end
+---@class kubernetes.TemplateOpts
+---@field chart string               # a chart path, or a reference helm can resolve (required)
+---@field release? string            # default "release"
+---@field namespace? string
+---@field values? table              # passed as YAML on stdin, after values_files, so it wins
+---@field values_files? string|string[]
+---@field set? table<string, any>    # `{ ["a.b"] = v }`, as `--set a.b=v`
+---@field show_only? string|string[] # template paths, as `--show-only`
+---@field kube_version? string
+---@field api_versions? string|string[]
+---@field include_crds? boolean
+---@field cwd? string
+---@field timeout? string            # default "120s"
+---@field helm? string               # the binary, default "helm"
+
+kubernetes.helm = {}
+
+--- Render a chart with `helm template` (no cluster, no kubeconfig) and return its documents,
+--- decoded, in order, an empty document left out. Raises on a failed render with helm's error.
+--- Gate a row that calls it on `requires = { "helm" }`.
+---@param opts kubernetes.TemplateOpts
+---@return table[]
+function kubernetes.helm.template(opts) end
+
+--- The `helm template` argv `helm.template` runs for `opts`, without running it.
+---@param opts kubernetes.TemplateOpts
+---@return string[]
+function kubernetes.helm.template_argv(opts) end
+
+---@class kubernetes.Where
+---@field kind? string
+---@field apiVersion? string
+---@field name? string       # metadata.name
+---@field namespace? string  # metadata.namespace
+
+--- The documents matching every field of `where`; an empty `where` matches all.
+---@param docs table[]
+---@param where? kubernetes.Where
+---@return table[]
+function kubernetes.find(docs, where) end
 
 return kubernetes
