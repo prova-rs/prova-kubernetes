@@ -3,12 +3,12 @@
 # init.lua; prove it in proofs/; ship both together.
 [package]
 name        = "kubernetes"
-description = "Prova Kubernetes Plugin"
+description = "Kubernetes helpers for Prova that need no cluster: helm template, decoded"
 license     = "MIT"
 
 # The range of prova versions this package is built against; a consumer is checked against it.
 [requires]
-prova = ">= 0.16"
+prova = ">= 0.30"
 
 # Resolve THIS package from its own directory, so the self-tests can `require("kubernetes")` exactly as
 
