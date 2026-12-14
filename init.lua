@@ -71,7 +71,8 @@ function kubernetes.find(docs, where)
   where = where or {}
   local found = {}
   for _, doc in ipairs(docs) do
-    local meta = type(doc) == "table" and doc.metadata or {}
+    -- An empty `metadata:` decodes to json.null, which is truthy: anything not a table reads as {}.
+    local meta = type(doc) == "table" and type(doc.metadata) == "table" and doc.metadata or {}
     if type(doc) == "table"
       and (where.kind == nil or doc.kind == where.kind)
       and (where.apiVersion == nil or doc.apiVersion == where.apiVersion)
