@@ -76,6 +76,14 @@ prova.test("a document that renders empty is left out, and every document after 
   t:expect(docs[2].kind):equals("StatefulSet")
 end)
 
+prova.test("find reads a document with an empty metadata as unnamed, never failing the search", function(t)
+  local docs = yaml.decode_all("kind: ConfigMap\nmetadata:\n---\nkind: ConfigMap\nmetadata:\n  name: wanted\n")
+  local found = k8s.find(docs, { name = "wanted" })
+  t:expect(#found):equals(1)
+  t:expect(found[1].metadata.name):equals("wanted")
+  t:expect(#k8s.find(docs, { kind = "ConfigMap" }), "the unnamed one still matches by kind"):equals(2)
+end)
+
 prova.test("a failed render raises with helm's own error", { requires = { "helm" } }, function(t)
   local dir = chart(t)
   fs.write(dir .. "/templates/broken.yaml", "{{ .Values.nope.deeper }}\n")
