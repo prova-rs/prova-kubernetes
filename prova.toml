@@ -3,12 +3,12 @@
 # init.lua; prove it in proofs/; ship both together.
 [package]
 name        = "kubernetes"
-description = "Kubernetes helpers for Prova that need no cluster: helm template, decoded"
+description = "Kubernetes for Prova: render charts with no cluster, and mint guarded ServiceAccount tokens from a live one"
 license     = "MIT"
 
 # The range of prova versions this package is built against; a consumer is checked against it.
 [requires]
-prova = ">= 0.30"
+prova = ">= 0.30.18"
 
 # Resolve THIS package from its own directory, so the self-tests can `require("kubernetes")` exactly as
 
@@ -17,3 +17,16 @@ prova = ">= 0.30"
 
 [dependencies]
 kubernetes = { path = "." }
+# Verifies the tokens `token` mints. Pinned to prova-jwt#1's head until it merges; the upstream
+# reminder in proofs/upstream_test.lua fails the run once it does.
+jwt = { git = "https://github.com/prova-rs/prova-jwt", rev = "fc0a4e3" }
+
+[run]
+# A due upstream reminder fails the run: each one is a pin or workaround that must move.
+heed = ["upstream"]
+
+# The design docs are the spec: each normative sentence in docs/design/ carries a `<!-- claim: id -->`
+# anchor, and each proof names the claims it proves with `covers`.
+[[specs.source]]
+type = "directory"
+path = "docs/design"

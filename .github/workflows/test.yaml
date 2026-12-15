@@ -9,15 +9,26 @@ jobs:
     name: Lint & self-test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # The cluster proofs stand up a kind cluster; the runner image carries docker, kind and kubectl.
+      - name: Cluster tooling
+        run: docker version --format '{{.Server.Version}}' && kind version && kubectl version --client
 
       # Installs a released prova, puts it on PATH, and runs the suite in prova.toml. The generated
       # self-test is hermetic; tests you add that provision a real resource gate on `requires` and
       # skip cleanly here unless you also stand that resource up (Docker is available on the runner).
       - name: Run the plugin's self-test
-        uses: prova-rs/run-action@v1
+        uses: prova-rs/run-action@6ebf6901cdee6b5a17402893b618dfc7a4fc27b7 # v1
 
       # prova is now on PATH — check the plugin conforms to the namespacing grammar.
       - name: Lint the plugin
         run: prova plugin lint init.lua
 
+      # The design docs are the spec (docs/design/): every claim there must be proven by a proof that
+      # passed in the run above, and every proof must be backed by a claim.
+      - name: Every claim proven
+        run: prova attest
+
+      - name: Every proof backed by a claim
+        run: prova specs backfill
