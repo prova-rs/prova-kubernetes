@@ -102,7 +102,7 @@ end)
 
 prova.test("a context the kubeconfig does not have is refused by name", { requires = NEEDS, covers = C .. "token-guard-first" }, function(t)
   local c = t:use(cluster)
-  local err = refused(t, k8s.token, { context = "kind-nowhere", kubeconfig = c.kubeconfig, issuer = c.target.issuer }, OPTS)
+  local err = refused(t, k8s.token, { context = "kind-nowhere", kubeconfig = c.kubeconfig, issuer = c.target.issuer, key = c.target.key }, OPTS)
   t:expect(err):contains('kubernetes: context "kind-nowhere" is not in the kubeconfig')
 end)
 
@@ -140,7 +140,7 @@ prova.test("an identity that cannot read discovery is told which role it needs",
     c.kubectl({ "create", "clusterrolebinding", "system:service-account-issuer-discovery",
       "--clusterrole=system:service-account-issuer-discovery", "--group=system:serviceaccounts" })
   end)
-  local target = { context = "limited", kubeconfig = kc, issuer = c.target.issuer }
+  local target = { context = "limited", kubeconfig = kc, issuer = c.target.issuer, key = c.target.key }
   local err = refused(t, k8s.token, target, OPTS)
   t:expect(err):contains("grant its identity the system:service-account-issuer-discovery role")
   t:expect(err:find(limited_token, 1, true), "the limited token is not in the error"):equals(nil)
