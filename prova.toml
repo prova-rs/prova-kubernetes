@@ -17,9 +17,8 @@ prova = ">= 0.30.18"
 
 [dependencies]
 kubernetes = { path = "." }
-# Verifies the tokens `token` mints. Pinned to prova-jwt#1's head until it merges; the upstream
-# reminder in proofs/upstream_test.lua fails the run once it does.
-jwt = { git = "https://github.com/prova-rs/prova-jwt", rev = "fc0a4e3" }
+# Verifies the tokens `token` mints.
+jwt = { git = "https://github.com/prova-rs/prova-jwt", tag = "v1" }
 
 [run]
 # A due upstream reminder fails the run: each one is a pin or workaround that must move.
