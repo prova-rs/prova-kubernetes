@@ -238,3 +238,44 @@ prova.test("capabilities.cluster is true when preflight passes and false when it
   t:expect(k8s.capabilities.cluster(target({ issuer = "https://other.example/" }))):is_false()
   t:expect(k8s.capabilities.cluster(target({ key = "stale" }))):is_false()
 end)
+
+prova.test("issuer_match pins by an extended regex that must match the whole issuer", { requires = { "openssl", "grep" }, covers = C .. "token-guard-issuer" }, function(t)
+  local calls = fake_kubectl(t, cluster())
+  local tok = k8s.token({ context = "cluster-a", issuer_match = [[https://oic\.example/tenant/[a-z-]+/]] }, OPTS)
+  t:expect(type(tok)):equals("string")
+  t:expect(k8s.capabilities.cluster({ context = "cluster-a", issuer_match = [[oic\.example]] }), "a partial match is no match"):is_false()
+  local before = #calls
+  local err = refused(t, k8s.token, { context = "cluster-a", issuer_match = [[https://oic\.example/tenant/cluster-b/]] }, OPTS)
+  t:expect(err):contains("wrong cluster")
+  t:expect(err):contains("sha256 " .. hash.sha256(ISSUER))
+  t:expect(err:find(ISSUER, 1, true), "the reported issuer is not quoted"):equals(nil)
+  local minted = false
+  for i = before + 1, #calls do minted = minted or calls[i].line:find("create token", 1, true) ~= nil end
+  t:expect(minted, "a token was created"):is_false()
+end)
+
+prova.test("issuer_sha256 pins by the hash of the exact issuer", { requires = NEEDS, covers = C .. "token-guard-issuer" }, function(t)
+  fake_kubectl(t, cluster())
+  t:expect(type(k8s.token({ context = "cluster-a", issuer_sha256 = hash.sha256(ISSUER) }, OPTS))):equals("string")
+  t:expect(k8s.capabilities.cluster({ context = "cluster-a", issuer_sha256 = hash.sha256(ISSUER):upper() }), "hex in any case"):is_true()
+  local err = refused(t, k8s.token, { context = "cluster-a", issuer_sha256 = hash.sha256(ISSUER:sub(1, -2)) }, OPTS)
+  t:expect(err):contains("which does not match issuer_sha256")
+  t:expect(err:find(ISSUER, 1, true), "the reported issuer is not quoted"):equals(nil)
+end)
+
+prova.test("a target pins exactly one issuer form, and a malformed hash or regex is refused before kubectl", { requires = { "grep" }, covers = C .. "token-guard-first" }, function(t)
+  local calls = fake_kubectl(t, cluster())
+  local one = "exactly one of issuer, issuer_match or issuer_sha256"
+  t:expect(refused(t, k8s.preflight, { context = "cluster-a", issuer = ISSUER, issuer_sha256 = hash.sha256(ISSUER) })):contains(one)
+  t:expect(refused(t, k8s.preflight, { context = "cluster-a", issuer = ISSUER, issuer_match = ".*" })):contains(one)
+  t:expect(refused(t, k8s.preflight, { context = "cluster-a" })):contains(one)
+  t:expect(refused(t, k8s.preflight, { context = "cluster-a", issuer_sha256 = "abc" })):contains("64 hex characters")
+  t:expect(refused(t, k8s.preflight, { context = "cluster-a", issuer_match = "(" })):contains("is not a valid extended regex")
+  t:expect(#calls, "kubectl calls"):equals(0)
+end)
+
+prova.test("a cluster reporting the default issuer needs a key pin, whatever form the issuer pin takes", { requires = { "grep" }, covers = C .. "token-guard-first" }, function(t)
+  local calls = fake_kubectl(t, cluster({ issuer = "https://kubernetes.default.svc.cluster.local" }))
+  t:expect(refused(t, k8s.token, { context = "cluster-a", issuer_match = ".*" }, OPTS)):contains("pin the cluster's signing key too")
+  t:expect(created(calls), "a token was created"):is_false()
+end)

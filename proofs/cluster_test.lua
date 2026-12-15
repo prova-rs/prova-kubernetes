@@ -145,3 +145,12 @@ prova.test("an identity that cannot read discovery is told which role it needs",
   t:expect(err):contains("grant its identity the system:service-account-issuer-discovery role")
   t:expect(err:find(limited_token, 1, true), "the limited token is not in the error"):equals(nil)
 end)
+
+prova.test("issuer_match and issuer_sha256 pin the real cluster as issuer does", { requires = NEEDS, covers = C .. "token-guard-issuer" }, function(t)
+  local c = t:use(cluster)
+  local by_hash = { context = c.context, kubeconfig = c.kubeconfig, issuer_sha256 = hash.sha256(c.target.issuer), key = c.target.key }
+  local _, claims = k8s.token(by_hash, OPTS)
+  t:expect(claims.iss):equals(c.target.issuer)
+  local by_regex = { context = c.context, kubeconfig = c.kubeconfig, issuer_match = [[https://kubernetes\.default\.svc(\.cluster\.local)?]], key = c.target.key }
+  t:expect(k8s.capabilities.cluster(by_regex)):is_true()
+end)

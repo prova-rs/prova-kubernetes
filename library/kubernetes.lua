@@ -50,7 +50,9 @@ function kubernetes.find(docs, where) end
 
 ---@class kubernetes.Target
 ---@field context string            # the kube context; every kubectl call names it
----@field issuer string             # the cluster's ServiceAccount issuer URL, compared exactly
+---@field issuer? string            # the cluster's ServiceAccount issuer URL, compared exactly; or
+---@field issuer_match? string      # a POSIX extended regex the issuer must match in full; or
+---@field issuer_sha256? string     # the hex SHA-256 of the exact issuer URL (exactly one of the three)
 ---@field key? string|string[]      # RFC 7638 signing-key thumbprint(s); pin one where the issuer is not unique
 ---@field kubeconfig? string        # default: kubectl's own resolution
 

@@ -49,7 +49,10 @@ and never fails the search.
 
 A **target** names one cluster:
 - `context` (required);
-- `issuer` (required): the cluster's ServiceAccount issuer URL;
+- exactly one issuer pin:
+  - `issuer`: the cluster's ServiceAccount issuer URL, compared exactly;
+  - `issuer_match`: a POSIX extended regex the issuer must match in full;
+  - `issuer_sha256`: the SHA-256, as hex, of the exact issuer URL;
 - `key` (optional): one RFC 7638 thumbprint, or a list;
 - `kubeconfig` (optional).
 
@@ -62,15 +65,24 @@ Each `kubectl` call is cut off after `timeouts.kubectl` (default `"60s"`). An ex
 that prompts or hangs ends there with an error. It doesn't hang the run.
 
 <!-- claim: token-guard-first -->
-`token(target, opts)` checks the target and options first. An unknown key, or a missing
-`context`, `issuer`, `namespace` or `service_account`, raises before any `kubectl` runs. So does a
+`token(target, opts)` checks the target and options first, and each of these raises before any
+`kubectl` runs:
+- an unknown key;
+- a missing `context`, `namespace` or `service_account`;
+- anything but exactly one issuer pin;
+- an `issuer_sha256` that isn't 64 hex characters;
+- an `issuer_match` that isn't a valid extended regex. So does a
 target that pins only the default issuer, `https://kubernetes.default.svc.cluster.local`, without
-a `key`: every self-managed and kind cluster shares that issuer. It then
+a `key`, because every self-managed and kind cluster shares that issuer. A cluster that reports
+that issuer to an `issuer_match` or `issuer_sha256` pin without a `key` is refused the same way,
+before anything is minted. It then
 runs `preflight(target)`, and creates nothing unless the guard passes.
 
 <!-- claim: token-guard-issuer -->
 `preflight(target)` reads `/.well-known/openid-configuration` with the context's own credentials.
-If its `issuer` differs from the target's, it raises `kubernetes: wrong cluster`, quoting both. An
+If its `issuer` fails the target's pin, it raises `kubernetes: wrong cluster`. With `issuer`, the
+error quotes both. With `issuer_match` or `issuer_sha256`, it names the reported issuer only by its
+SHA-256, since those pins exist to keep the issuer out of view. An
 answer that isn't JSON, or names no issuer, raises by name. So does a refused read, which names the
 `system:service-account-issuer-discovery` role the identity needs. It returns `{ context, issuer,
 jwks, thumbprints }`.

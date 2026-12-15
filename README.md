@@ -73,6 +73,17 @@ local token, claims = k8s.token(playground, {
 })
 ```
 
+**Pinning the issuer without writing it down:** an AKS issuer URL carries the Azure tenant and
+cluster IDs. To keep those out of a public repo, use one of these instead of `issuer`:
+- `issuer_match`: a POSIX extended regex the issuer must match in full, for example
+  `https://westus2\.oic\.prod-aks\.azure\.com/[0-9a-f-]{36}/00000000-1111-[0-9a-f-]+/`. Keep it specific
+  enough to match only your cluster. A pattern that matches any AKS cluster in a region matches
+  every customer cluster in that region too.
+- `issuer_sha256`: the SHA-256, as hex, of the exact issuer URL. It's as strict as `issuer`, and
+  reveals nothing.
+
+With either one, a refusal names the issuer the cluster reported only by its SHA-256.
+
 **The guard:**
 - `preflight` reads the cluster's `/.well-known/openid-configuration` with the context's own
   credentials, and refuses unless its `issuer` is the pinned one.

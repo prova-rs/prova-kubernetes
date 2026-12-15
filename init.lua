@@ -94,7 +94,9 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Guarded ServiceAccount tokens
 
-local TARGET_KEYS = { context = true, issuer = true, key = true, kubeconfig = true }
+local TARGET_KEYS = { context = true, issuer = true, issuer_match = true, issuer_sha256 = true, key = true,
+  kubeconfig = true }
+local ISSUER_PINS = { "issuer", "issuer_match", "issuer_sha256" }
 local TOKEN_OPTS = { namespace = true, service_account = true, duration = true, audience = true }
 local DISCOVERY_ROLE = "system:service-account-issuer-discovery"
 -- Every self-managed and kind cluster defaults to this issuer, so alone it identifies none of them.
@@ -108,20 +110,59 @@ local function nonempty(v)
   return type(v) == "string" and v ~= ""
 end
 
+local function first_line(s)
+  return ((s or ""):match("[^\n]+") or ""):gsub("%s+$", "")
+end
+
+-- Whether `issuer` matches the POSIX extended regex `pattern` in full. grep -E behaves alike on
+-- macOS and Linux; Lua has no regex. The pattern is not secret, so it may ride in argv.
+local function regex_full_match(pattern, issuer)
+  local res = shell.run({ "grep", "-Eqx", "--", pattern }, { stdin = issuer .. "\n", timeout = "10s" })
+  if res.code == 0 then return true end
+  if res.code == 1 then return false end
+  fail(string.format("issuer_match %q is not a valid extended regex: %s", pattern, first_line(res.stderr)))
+end
+
 local function check_target(target)
-  if type(target) ~= "table" then fail("a target is a table: { context, issuer, key?, kubeconfig? }") end
+  if type(target) ~= "table" then fail("a target is a table: { context, issuer|issuer_match|issuer_sha256, key?, kubeconfig? }") end
   for k in pairs(target) do
     if not TARGET_KEYS[k] then fail("unknown target key " .. tostring(k)) end
   end
   if not nonempty(target.context) then fail("a target names its context") end
-  if not nonempty(target.issuer) then fail("a target pins its cluster's ServiceAccount issuer") end
-  if target.issuer:gsub("/+$", "") == DEFAULT_ISSUER and target.key == nil then
+  local pins = {}
+  for _, k in ipairs(ISSUER_PINS) do
+    if target[k] ~= nil then
+      if not nonempty(target[k]) then fail("target." .. k .. " is a non-empty string") end
+      pins[#pins + 1] = k
+    end
+  end
+  if #pins ~= 1 then
+    fail("a target pins its cluster's ServiceAccount issuer with exactly one of issuer, issuer_match or issuer_sha256")
+  end
+  if target.issuer_sha256 and not target.issuer_sha256:match("^" .. string.rep("%x", 64) .. "$") then
+    fail("issuer_sha256 is 64 hex characters: the SHA-256 of the issuer URL, exactly as the cluster reports it")
+  end
+  if target.issuer_match then regex_full_match(target.issuer_match, "") end
+  if target.issuer and target.issuer:gsub("/+$", "") == DEFAULT_ISSUER and target.key == nil then
     fail(DEFAULT_ISSUER .. " is every self-managed cluster's default issuer; pin the cluster's signing key too (target.key)")
   end
 end
 
-local function first_line(s)
-  return ((s or ""):match("[^\n]+") or ""):gsub("%s+$", "")
+-- Whether the cluster's reported issuer satisfies the target's pin. With issuer_match or
+-- issuer_sha256 the reported issuer is never quoted in an error: those pins exist to keep it out
+-- of view, so a refusal names its hash.
+local function check_issuer(target, reported)
+  local ok, pinned
+  if target.issuer then
+    ok, pinned = reported == target.issuer, string.format("the target pins %q", target.issuer)
+  elseif target.issuer_match then
+    ok, pinned = regex_full_match(target.issuer_match, reported), string.format("which does not match issuer_match %q", target.issuer_match)
+  else
+    ok, pinned = hash.sha256(reported) == target.issuer_sha256:lower(), "which does not match issuer_sha256 " .. target.issuer_sha256
+  end
+  if ok then return end
+  local shown = target.issuer and string.format("%q", reported) or ("sha256 " .. hash.sha256(reported))
+  fail(string.format("wrong cluster: context %q's issuer is %s, %s", target.context, shown, pinned))
 end
 
 -- kubectl against the target only: its context and kubeconfig named, bounded twice over.
@@ -178,9 +219,9 @@ function kubernetes.preflight(target)
   if not nonempty(discovery.issuer) then
     fail(string.format("the discovery document on context %q names no issuer", target.context))
   end
-  if discovery.issuer ~= target.issuer then
-    fail(string.format("wrong cluster: context %q's issuer is %q, the target pins %q",
-      target.context, discovery.issuer, target.issuer))
+  check_issuer(target, discovery.issuer)
+  if discovery.issuer:gsub("/+$", "") == DEFAULT_ISSUER and target.key == nil then
+    fail(DEFAULT_ISSUER .. " is every self-managed cluster's default issuer; pin the cluster's signing key too (target.key)")
   end
   local jwks = get_raw(target, "/openid/v1/jwks")
   if type(jwks.keys) ~= "table" then
