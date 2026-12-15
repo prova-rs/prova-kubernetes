@@ -2,6 +2,7 @@
 -- declares it as a path dependency at "."), so the suite proves it the way a consumer uses it.
 -- Hermetic: `helm template` needs no cluster and no network. Rows that run helm gate on it.
 local k8s = require("kubernetes")
+local C = "docs/design/contract.md#"
 
 --- A small chart: a StatefulSet whose replicas and one container flag come from values, and a
 --- policy rendered only when `policy.enabled`.
@@ -35,7 +36,7 @@ metadata:
   return dir
 end
 
-prova.test("template renders a chart with no cluster and hands back its documents decoded", { requires = { "helm" } }, function(t)
+prova.test("template renders a chart with no cluster and hands back its documents decoded", { requires = { "helm" }, covers = C .. "helm-template" }, function(t)
   local docs = k8s.helm.template{ chart = chart(t), release = "orders", namespace = "data" }
   t:expect(#docs, "the empty policy document left out"):equals(1)
   t:expect(docs[1]):matches({
@@ -45,7 +46,7 @@ prova.test("template renders a chart with no cluster and hands back its document
   })
 end)
 
-prova.test("values, values files and --set reach the render, a values table winning over a file", { requires = { "helm" } }, function(t)
+prova.test("values, values files and --set reach the render, a values table winning over a file", { requires = { "helm" }, covers = C .. "helm-template" }, function(t)
   local dir = chart(t)
   local file = t:tempdir() .. "/ha.yaml"
   fs.write(file, "replicas: 5\npolicy:\n  enabled: true\n")
@@ -56,7 +57,7 @@ prova.test("values, values files and --set reach the render, a values table winn
   t:expect(set[1].spec.replicas):equals(7)
 end)
 
-prova.test("show_only renders one template, and find answers 'none of this kind rendered'", { requires = { "helm" } }, function(t)
+prova.test("show_only renders one template, and find answers 'none of this kind rendered'", { requires = { "helm" }, covers = C .. "find" }, function(t)
   local dir = chart(t)
   local docs = k8s.helm.template{ chart = dir, values = { policy = { enabled = true } }, show_only = "templates/policy.yaml" }
   t:expect(#docs):equals(1)
@@ -67,7 +68,7 @@ prova.test("show_only renders one template, and find answers 'none of this kind 
   t:expect(#k8s.find(all, { kind = "StatefulSet", name = "other" })):equals(0)
 end)
 
-prova.test("a document that renders empty is left out, and every document after it kept", { requires = { "helm" } }, function(t)
+prova.test("a document that renders empty is left out, and every document after it kept", { requires = { "helm" }, covers = C .. "helm-template" }, function(t)
   local dir = chart(t)
   fs.write(dir .. "/templates/aaa-notes.yaml", "# notes only, no resource\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: notes\n")
   local docs = k8s.helm.template{ chart = dir }
@@ -76,7 +77,7 @@ prova.test("a document that renders empty is left out, and every document after 
   t:expect(docs[2].kind):equals("StatefulSet")
 end)
 
-prova.test("find reads a document with an empty metadata as unnamed, never failing the search", function(t)
+prova.test("find reads a document with an empty metadata as unnamed, never failing the search", { covers = C .. "find" }, function(t)
   local docs = yaml.decode_all("kind: ConfigMap\nmetadata:\n---\nkind: ConfigMap\nmetadata:\n  name: wanted\n")
   local found = k8s.find(docs, { name = "wanted" })
   t:expect(#found):equals(1)
@@ -84,7 +85,7 @@ prova.test("find reads a document with an empty metadata as unnamed, never faili
   t:expect(#k8s.find(docs, { kind = "ConfigMap" }), "the unnamed one still matches by kind"):equals(2)
 end)
 
-prova.test("a failed render raises with helm's own error", { requires = { "helm" } }, function(t)
+prova.test("a failed render raises with helm's own error", { requires = { "helm" }, covers = C .. "helm-template" }, function(t)
   local dir = chart(t)
   fs.write(dir .. "/templates/broken.yaml", "{{ .Values.nope.deeper }}\n")
   local ok, err = pcall(k8s.helm.template, { chart = dir })
@@ -93,7 +94,7 @@ prova.test("a failed render raises with helm's own error", { requires = { "helm"
   t:expect(tostring(err), "helm's message carried"):contains("nil pointer")
 end)
 
-prova.test("template_argv spells every option as helm's flag, values on stdin after the files", function(t)
+prova.test("template_argv spells every option as helm's flag, values on stdin after the files", { covers = C .. "helm-template-argv" }, function(t)
   t:expect(k8s.helm.template_argv{
     chart = "./c", release = "r", namespace = "ns", values_files = { "a.yaml" }, values = {},
     set = { b = 2, a = "x" }, show_only = { "templates/s.yaml" }, kube_version = "1.30.0",

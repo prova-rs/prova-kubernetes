@@ -1,6 +1,7 @@
 # prova-kubernetes
 
-Kubernetes helpers for [Prova](https://github.com/prova-rs/prova) that need no cluster.
+Kubernetes for [Prova](https://github.com/prova-rs/prova): render charts with no cluster, and mint
+guarded ServiceAccount tokens from a live one.
 
 In Prova a **package** is one `prova.toml`-rooted unit; it can act as a **plugin** (exports a
 namespace) and a **suite** (runs its own proofs). This repo is such a package — author the plugin in
@@ -49,6 +50,70 @@ as YAML after `values_files`, so it wins), `values_files`, `set`, `show_only`, `
 `api_versions`, `include_crds`, `cwd`, `timeout` (default `"120s"`), `helm` (the binary).
 `helm.template_argv(opts)` returns the argv without running it. `find(docs, where)` filters by `kind`,
 `apiVersion`, `name` and `namespace`.
+
+## Mint a guarded ServiceAccount token
+
+`token` mints a short-lived token through the TokenRequest API, the call `kubectl create token`
+makes. It only does so once `preflight` has confirmed that the context reaches the cluster you
+pinned. A kubeconfig that also holds other clusters' contexts, such as a customer's production
+cluster, can't be minted against by a typo, a stale current-context or a renamed context.
+
+Pin the cluster once, in your project's local package, and nowhere else:
+
+```lua
+local k8s = require("kubernetes")
+
+local playground = {
+  context = "playground",                                          -- every kubectl call names it
+  issuer  = "https://eastus.oic.prod-aks.azure.com/<tenant>/<id>/", -- compared exactly
+}
+
+local token, claims = k8s.token(playground, {
+  namespace = "kube-system", service_account = "node-joiner", duration = "1h",
+})
+```
+
+**Pinning the issuer without writing it down:** an AKS issuer URL carries the Azure tenant and
+cluster IDs. To keep those out of a public repo, use one of these instead of `issuer`:
+- `issuer_match`: a POSIX extended regex the issuer must match in full, for example
+  `https://westus2\.oic\.prod-aks\.azure\.com/[0-9a-f-]{36}/00000000-1111-[0-9a-f-]+/`. Keep it specific
+  enough to match only your cluster. A pattern that matches any AKS cluster in a region matches
+  every customer cluster in that region too.
+- `issuer_sha256`: the SHA-256, as hex, of the exact issuer URL. It's as strict as `issuer`, and
+  reveals nothing.
+
+With either one, a refusal names the issuer the cluster reported only by its SHA-256.
+
+**The guard:**
+- `preflight` reads the cluster's `/.well-known/openid-configuration` with the context's own
+  credentials, and refuses unless its `issuer` is the pinned one.
+- On AKS, EKS and GKE the issuer URL is unique per cluster and survives signing-key rotation.
+- Self-managed and kind clusters all default to `https://kubernetes.default.svc.cluster.local`.
+  For those, also pin `key`: the RFC 7638 thumbprint of a signing key, or a list of them. The
+  matching key changes whenever the cluster rotates it. A target that pins only that default
+  issuer is refused.
+
+**Before returning:**
+- `token` verifies the token with [prova-jwt](https://github.com/prova-rs/prova-jwt) against the
+  cluster's published keys, its issuer, the audiences the server set, and
+  `sub = system:serviceaccount:<namespace>:<service_account>`.
+- It returns `token, claims`.
+- In GitHub Actions it writes `::add-mask::` first.
+- No error ever carries the token.
+
+**What the identity needs:**
+- `create` on `serviceaccounts/token` for that ServiceAccount.
+- Read access to the issuer discovery URLs, which the `system:service-account-issuer-discovery`
+  role grants. By default Kubernetes binds that role only to ServiceAccounts, so a user or CI
+  identity may need a binding. The error says so when the read is refused.
+
+**Bounded:** every kubectl call carries `--request-timeout=30s` and is cut off after
+`timeouts.kubectl` (default `"60s"`). So an exec-plugin login that prompts or hangs ends with an
+error instead of hanging the run.
+
+**In a lane:** `k8s.capabilities.cluster(target)` is true when the guard passes. Declare it in
+`[capabilities]` and put it in a lane's `must_run`, so a lane that needs the cluster fails loudly
+where it's unreachable.
 
 ## Develop
 
