@@ -121,6 +121,8 @@ prova.test("unknown or missing target and option keys raise before any kubectl r
   refused(t, k8s.token, target(), { service_account = "joiner" })
   refused(t, k8s.token, target(), { namespace = "kube-system", service_account = "joiner", ttl = "1h" })
   refused(t, k8s.preflight, "cluster-a")
+  local default = refused(t, k8s.token, target({ issuer = "https://kubernetes.default.svc.cluster.local" }), OPTS)
+  t:expect(default):contains("pin the cluster's signing key too")
   t:expect(#calls, "kubectl calls"):equals(0)
 end)
 

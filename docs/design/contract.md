@@ -63,7 +63,9 @@ that prompts or hangs ends there with an error. It doesn't hang the run.
 
 <!-- claim: token-guard-first -->
 `token(target, opts)` checks the target and options first. An unknown key, or a missing
-`context`, `issuer`, `namespace` or `service_account`, raises before any `kubectl` runs. It then
+`context`, `issuer`, `namespace` or `service_account`, raises before any `kubectl` runs. So does a
+target that pins only the default issuer, `https://kubernetes.default.svc.cluster.local`, without
+a `key`: every self-managed and kind cluster shares that issuer. It then
 runs `preflight(target)`, and creates nothing unless the guard passes.
 
 <!-- claim: token-guard-issuer -->

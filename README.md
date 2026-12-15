@@ -79,7 +79,8 @@ local token, claims = k8s.token(playground, {
 - On AKS, EKS and GKE the issuer URL is unique per cluster and survives signing-key rotation.
 - Self-managed and kind clusters all default to `https://kubernetes.default.svc.cluster.local`.
   For those, also pin `key`: the RFC 7638 thumbprint of a signing key, or a list of them. The
-  matching key changes whenever the cluster rotates it.
+  matching key changes whenever the cluster rotates it. A target that pins only that default
+  issuer is refused.
 
 **Before returning:**
 - `token` verifies the token with [prova-jwt](https://github.com/prova-rs/prova-jwt) against the

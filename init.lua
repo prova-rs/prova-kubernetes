@@ -97,6 +97,8 @@ end
 local TARGET_KEYS = { context = true, issuer = true, key = true, kubeconfig = true }
 local TOKEN_OPTS = { namespace = true, service_account = true, duration = true, audience = true }
 local DISCOVERY_ROLE = "system:service-account-issuer-discovery"
+-- Every self-managed and kind cluster defaults to this issuer, so alone it identifies none of them.
+local DEFAULT_ISSUER = "https://kubernetes.default.svc.cluster.local"
 
 local function fail(msg)
   error("kubernetes: " .. msg, 0)
@@ -113,6 +115,9 @@ local function check_target(target)
   end
   if not nonempty(target.context) then fail("a target names its context") end
   if not nonempty(target.issuer) then fail("a target pins its cluster's ServiceAccount issuer") end
+  if target.issuer:gsub("/+$", "") == DEFAULT_ISSUER and target.key == nil then
+    fail(DEFAULT_ISSUER .. " is every self-managed cluster's default issuer; pin the cluster's signing key too (target.key)")
+  end
 end
 
 local function first_line(s)
