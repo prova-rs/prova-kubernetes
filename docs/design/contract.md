@@ -11,13 +11,14 @@ specs backfill` fails on a proof that no claim backs.
 
 The package has two halves:
 - rendering charts, which needs no cluster;
-- minting ServiceAccount tokens from a live cluster, behind a guard.
+- a live cluster behind a guard: minting ServiceAccount tokens, and read-only reads of its objects.
 
 The proofs come in three groups:
 - **`proofs/kubernetes_test.lua`** proves the render half. It is hermetic and needs only `helm`.
 - **`proofs/token_test.lua`** proves the token half against a stubbed `kubectl`, so it needs only
   `openssl`.
-- **`proofs/cluster_test.lua`** proves the token half against a real cluster: one disposable kind
+- **`proofs/reads_test.lua`** proves the reads against a stubbed `kubectl`, and needs nothing.
+- **`proofs/cluster_test.lua`** proves tokens and reads against a real cluster: one disposable kind
   cluster per run. It needs `docker`, `kind`, `kubectl` and `openssl`, and skips where any is
   missing.
 
@@ -27,7 +28,8 @@ No proof touches a cluster it didn't create.
 
 <!-- claim: namespace -->
 `require("kubernetes")` returns a table with `helm.template`, `helm.template_argv`, `find`,
-`preflight`, `token`, `capabilities.cluster` and `timeouts`.
+`preflight`, `token`, `capabilities.cluster`, `timeouts`, `get`, `list`, `pods`, `condition`, `wait` and
+`node`.
 
 ## Rendering, with no cluster
 
@@ -115,3 +117,54 @@ so the job log hides it.
 <!-- claim: capability-cluster -->
 `capabilities.cluster(target)` is true when `preflight(target)` passes, and false otherwise, for any
 reason: a wrong cluster, no session, or a timeout. A lane can put it in `must_run`.
+
+## Read-only cluster reads
+
+`get` and `list` are the only reads that reach the cluster. `pods`, `node` and `wait` are built on
+them.
+
+<!-- claim: reads-are-gets -->
+Every read runs `kubectl get`, and no other verb. Like `token`, each one names `--context` and carries
+`--request-timeout=30s`, and it is cut off after `timeouts.kubectl`.
+
+<!-- claim: reads-preflight -->
+The first read through a target runs `preflight(target)`, and later reads through the same target
+in the run don't repeat it. A target whose preflight fails reads nothing.
+
+<!-- claim: reads-get -->
+`get(target, kind, name, { namespace? })` returns the decoded object, or nil when the cluster has
+none by that name. A forbidden read raises, naming the missing RBAC. Any other failure raises with
+kubectl's first error line. A kind, name, namespace or selector starting with `-` is refused before
+kubectl runs, so nothing a caller passes can be read as a flag. So is an unknown option.
+
+<!-- claim: reads-list -->
+`list(target, kind, { namespace? | all_namespaces?, selector?, field_selector? })` returns the
+decoded objects the selection matches. The options become `-n`, `-A`, `-l` and
+`--field-selector`, and `namespace` together with `all_namespaces` is refused.
+
+<!-- claim: reads-condition -->
+`condition(obj, type)` returns the status (`"True"`, `"False"` or `"Unknown"`) and reason of a
+condition in any object's `status.conditions`, or nil when the object has no such condition.
+
+<!-- claim: reads-pods -->
+`pods(target, { namespace?, selector?, field_selector? })` is `list` over pods, cluster-wide unless a
+namespace is given. It returns one row per pod: `{ namespace, name, owner_kind, owner, phase,
+ready, restarts }`, where `ready` is the pod's Ready condition and `restarts` sums its containers'
+restarts.
+
+<!-- claim: reads-node -->
+`node(target, name)` returns the Node as `get` answers it, or nil. Its fields are that snapshot.
+Its methods are not fields: they don't appear in the object, or when it's encoded or matched.
+- `n:condition(type)` reads the snapshot.
+- `n:pods(opts)` is `pods` with `spec.nodeName=<node>` always joined into the field selector, so a
+  caller's selection narrows it but never reaches another node.
+
+<!-- claim: reads-wait -->
+`wait(target, kind, { name | namespace?, all_namespaces?, selector?, field_selector?, condition,
+status = "True", timeout = "5m", every = "10s" })` waits until the condition has that status.
+- **With `name`:** on that object.
+- **Otherwise:** on every object the selection matches, at least one of which must exist.
+- **On timeout:** the error names each object still short of it, with its status and reason, or
+  that nothing matched.
+- **On a node:** `n:wait(opts)` waits on the node itself, and `n:wait(kind, opts)` on that kind
+  scheduled on the node.

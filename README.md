@@ -115,6 +115,36 @@ error instead of hanging the run.
 `[capabilities]` and put it in a lane's `must_run`, so a lane that needs the cluster fails loudly
 where it's unreachable.
 
+## Read a live cluster
+
+The same pinned target reads the cluster. The reads are read-only by construction: they run
+`kubectl get` and nothing else, after the target's preflight, which runs once per target per run.
+
+```lua
+local n = k8s.node(target, "aks-flex-1")               -- the Node, or nil
+n.status.nodeInfo.kubeletVersion                        -- fields: the snapshot
+n:condition("Ready")                                    -- "True" | "False" | "Unknown" | nil
+n:wait{ condition = "Ready", timeout = "5m" }           -- live
+n:pods{ namespace = "kube-system" }                     -- live; always scoped to this node
+n:wait("pod", { namespace = "kube-system", selector = "k8s-app=cilium", condition = "Ready" })
+
+k8s.get(target, "configmap", "kube-root-ca.crt", { namespace = "kube-system" })
+k8s.list(target, "node", { selector = "kubernetes.azure.com/mode=system" })
+k8s.pods(target, { selector = "app=web" })              -- summary rows, cluster-wide
+k8s.wait(target, "pod", { namespace = "web", selector = "app=web", condition = "Ready" })
+```
+
+**How they're layered:** `get` and `list` are the only reads that reach the cluster:
+- `pods` is `list` over pods, summarized as `{ namespace, name, owner_kind, owner, phase, ready,
+  restarts }`;
+- `node` is `get`, with methods attached;
+- `wait` polls `get` or `list`, and on timeout names each object still short of the condition,
+  with its status and reason;
+- a node's `pods` and `wait("pod", …)` join `spec.nodeName=<node>` into the caller's field selector.
+
+To leave completed pods out of a wait, select them out:
+`field_selector = "status.phase!=Succeeded"`.
+
 ## Develop
 
 ```bash

@@ -154,3 +154,29 @@ prova.test("issuer_match and issuer_sha256 pin the real cluster as issuer does",
   local by_regex = { context = c.context, kubeconfig = c.kubeconfig, issuer_match = [[https://kubernetes\.default\.svc(\.cluster\.local)?]], key = c.target.key }
   t:expect(k8s.capabilities.cluster(by_regex)):is_true()
 end)
+
+prova.test("reads against a real cluster: the node, its pods, a ConfigMap, and waits on conditions", { requires = NEEDS, covers = C .. "reads-node" }, function(t)
+  local c = t:use(cluster)
+  local nodes = k8s.list(c.target, "node")
+  t:expect(#nodes >= 1, "the cluster lists its nodes"):is_true()
+  local name = nodes[1].metadata.name
+  local n = k8s.node(c.target, name)
+  t:expect(n.metadata.name):equals(name)
+  n:wait({ condition = "Ready", timeout = "2m", every = "2s" })
+  t:expect(k8s.node(c.target, name):condition("Ready")):equals("True")
+  t:expect(k8s.node(c.target, "no-such-node")):is_nil()
+
+  n:wait("pod", { namespace = "kube-system", selector = "k8s-app=kube-proxy", condition = "Ready", timeout = "2m", every = "2s" })
+  local proxies = n:pods({ namespace = "kube-system", selector = "k8s-app=kube-proxy" })
+  t:expect(#proxies):equals(1)
+  t:expect(proxies[1].owner_kind):equals("DaemonSet")
+  t:expect(proxies[1].ready):equals("True")
+  local everywhere = k8s.pods(c.target)
+  local coredns = false
+  for _, p in ipairs(everywhere) do coredns = coredns or p.name:find("^coredns") ~= nil end
+  t:expect(coredns, "pods is cluster-wide"):is_true()
+
+  local ca = k8s.get(c.target, "configmap", "kube-root-ca.crt", { namespace = "kube-system" })
+  t:expect(ca.data["ca.crt"]):contains("BEGIN CERTIFICATE")
+  t:expect(k8s.get(c.target, "configmap", "absent", { namespace = "kube-system" })):is_nil()
+end)

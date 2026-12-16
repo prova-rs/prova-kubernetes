@@ -83,6 +83,9 @@ prova.test("the namespace exports the render and token halves", { covers = C .. 
   t:expect(type(k8s.preflight)):equals("function")
   t:expect(type(k8s.token)):equals("function")
   t:expect(type(k8s.capabilities.cluster)):equals("function")
+  for _, name in ipairs({ "get", "list", "pods", "condition", "wait", "node" }) do
+    t:expect(type(k8s[name]), name):equals("function")
+  end
   t:expect(k8s.timeouts.kubectl):equals("60s")
 end)
 
