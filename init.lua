@@ -423,8 +423,8 @@ function kubernetes.wait(target, kind, opts)
   opts = check_opts("wait", opts, WAIT_OPTS)
   word("condition", opts.condition)
   local want, timeout, every = opts.status or "True", opts.timeout or "5m", opts.every or "10s"
-  local behind
-  local function settled()
+  local behind, broke
+  local function poll()
     local objs
     if opts.name then
       local one = kubernetes.get(target, kind, opts.name, { namespace = opts.namespace })
@@ -444,7 +444,17 @@ function kubernetes.wait(target, kind, opts)
     end
     return #behind == 0
   end
+  -- prova.retry treats a raise as "not yet", so a read that fails outright (forbidden, the wrong
+  -- cluster, an unknown kind) stops the wait here and is raised as itself, not polled to a bare
+  -- timeout.
+  local function settled()
+    local ok, done = pcall(poll)
+    if ok then return done end
+    broke = done
+    return true
+  end
   local ok = pcall(prova.retry, settled, { timeout = timeout, every = every })
+  if broke ~= nil then error(broke, 0) end
   if not ok then
     local shown = {}
     for i = 1, math.min(#(behind or {}), 10) do shown[i] = behind[i] end

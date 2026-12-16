@@ -222,3 +222,20 @@ prova.test("on a node, wait() waits on the node and wait(kind, opts) on what is 
   local b = k8s.node(TARGET, "node-b")
   t:expect(refused(t, b.wait, b, "pod", { condition = "Ready", timeout = "1s", every = "200ms" })):contains("cilium-y")
 end)
+
+prova.test("a read that fails outright stops a wait at once and is raised as itself", { covers = C .. "reads-wait" }, function(t)
+  fake_kubectl(t, function()
+    return { code = 1, stderr = 'Error from server (Forbidden): nodes is forbidden: User "x" cannot list resource "nodes"\n' }
+  end)
+  local started = os.time()
+  local err = refused(t, k8s.wait, TARGET, "node", { condition = "Ready", timeout = "30s", every = "200ms" })
+  t:expect(err):contains("lacks RBAC")
+  t:expect(err:find("not reached within", 1, true), "not reported as a timeout"):is_nil()
+  t:expect(os.time() - started < 10, "well inside the 30s timeout"):is_true()
+
+  local wrong = { context = "cluster-a", issuer = "https://oic.example/tenant/elsewhere/" }
+  started = os.time()
+  t:expect(refused(t, k8s.wait, wrong, "node", { name = "node-a", condition = "Ready", timeout = "30s", every = "200ms" }))
+    :contains("wrong cluster")
+  t:expect(os.time() - started < 10, "the refused preflight is not polled"):is_true()
+end)
