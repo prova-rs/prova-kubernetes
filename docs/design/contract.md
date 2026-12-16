@@ -166,5 +166,8 @@ status = "True", timeout = "5m", every = "10s" })` waits until the condition has
 - **Otherwise:** on every object the selection matches, at least one of which must exist.
 - **On timeout:** the error names each object still short of it, with its status and reason, or
   that nothing matched.
+- **A read that fails outright** (forbidden, a refused preflight, an unknown kind) stops the wait at
+  once and is raised as itself, rather than being polled to a timeout.
 - **On a node:** `n:wait(opts)` waits on the node itself, and `n:wait(kind, opts)` on that kind
-  scheduled on the node.
+  scheduled on the node, in every namespace unless one is given. `n:wait(kind, opts)` waits on a
+  selection, and refuses a `name`, which could match an object on another node.

@@ -28,7 +28,8 @@ local function fake_kubectl(t, answer)
     calls[#calls + 1] = { argv = argv, line = line, opts = opts or {} }
     local r
     if line:find("get --raw /.well-known/openid-configuration", 1, true) then
-      r = { stdout = json.encode({ issuer = ISSUER }) }
+      local other = argv[3] == "cluster-b"
+      r = { stdout = json.encode({ issuer = other and "https://oic.example/tenant/cluster-b/" or ISSUER }) }
     elseif line:find("get --raw /openid/v1/jwks", 1, true) then
       r = { stdout = json.encode({ keys = {} }) }
     else
@@ -73,6 +74,7 @@ local function cluster(state)
       local items = {}
       local node = line:match("spec%.nodeName=([^,%s]+)")
       local ns = line:match(" %-n (%S+)")
+      if not ns and not line:find(" %-A") then ns = "default" end
       local lk, lv = line:match(" %-l ([^=%s]+)=(%S+)")
       for _, p in ipairs(pods) do
         local keep = (not node or p.spec.nodeName == node) and (not ns or p.metadata.namespace == ns)
@@ -238,4 +240,29 @@ prova.test("a read that fails outright stops a wait at once and is raised as its
   t:expect(refused(t, k8s.wait, wrong, "node", { name = "node-a", condition = "Ready", timeout = "30s", every = "200ms" }))
     :contains("wrong cluster")
   t:expect(os.time() - started < 10, "the refused preflight is not polled"):is_true()
+end)
+
+prova.test("on a node, wait(kind) without a namespace covers every namespace, and refuses a name", { covers = C .. "reads-wait" }, function(t)
+  local calls = fake_kubectl(t, cluster())
+  local b = k8s.node(TARGET, "node-b")
+  local err = refused(t, b.wait, b, "pod", { condition = "Ready", timeout = "1s", every = "200ms" })
+  t:expect(err, "a kube-system pod is waited on with no namespace given"):contains("kube-system/cilium-y")
+  t:expect(calls[#calls].line):contains(" -A")
+  t:expect(refused(t, b.wait, b, "pod", { name = "cilium-x", namespace = "kube-system", condition = "Ready" }))
+    :contains("waits on a selection, not a name")
+end)
+
+prova.test("two targets that differ only in context each get their own preflight", { covers = C .. "reads-preflight" }, function(t)
+  local calls = fake_kubectl(t, cluster())
+  local a = { context = "cluster-a", issuer = ISSUER, kubeconfig = "/two/contexts" }
+  local b = { context = "cluster-b", issuer = ISSUER, kubeconfig = "/two/contexts" }
+  k8s.get(a, "node", "node-a")
+  local before = #calls
+  t:expect(refused(t, k8s.get, b, "node", "node-a"), "cluster-b is another cluster"):contains("wrong cluster")
+  local preflights = 0
+  for i = before + 1, #calls do
+    if calls[i].line:find("openid-configuration", 1, true) then preflights = preflights + 1 end
+    t:expect(calls[i].line:find(" get node ", 1, true), "no read on the refused context"):is_nil()
+  end
+  t:expect(preflights, "the second context is checked, not served from the first's cache"):equals(1)
 end)

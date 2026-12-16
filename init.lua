@@ -483,6 +483,11 @@ function kubernetes.node(target, name)
     pods = function(_, opts) return kubernetes.pods(target, scoped(check_opts("pods", opts, READ_OPTS))) end,
     wait = function(_, kind_or_opts, opts)
       if type(kind_or_opts) == "string" then
+        -- A name reads through get, which takes no field selector, so it could match an object on
+        -- another node: on a node, wait(kind, ...) waits on a selection.
+        if opts and opts.name ~= nil then
+          fail("on a node, wait(kind, opts) waits on a selection, not a name: use k8s.wait with name, or a selector")
+        end
         local o = scoped(check_opts("wait", opts, WAIT_OPTS))
         if not o.namespace then o.all_namespaces = true end
         return kubernetes.wait(target, kind_or_opts, o)
