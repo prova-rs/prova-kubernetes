@@ -11,6 +11,18 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
+      # kind pulls its node image from Docker Hub, which rate-limits anonymous pulls per IP, and
+      # runners share IPs. Docker Hub pulls go through Google's public mirror first; the daemon falls
+      # back to Docker Hub for anything the mirror lacks.
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: |
+          f=/etc/docker/daemon.json
+          [ -s "$f" ] || echo '{}' | sudo tee "$f" >/dev/null
+          sudo jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' "$f" | sudo tee "$f.new" >/dev/null
+          sudo mv "$f.new" "$f"
+          sudo systemctl restart docker
+          docker info --format '{{.RegistryConfig.Mirrors}}'
+
       # The cluster proofs stand up a kind cluster; the runner image carries docker, kind and kubectl.
       - name: Cluster tooling
         run: docker version --format '{{.Server.Version}}' && kind version && kubectl version --client
