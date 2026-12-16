@@ -294,6 +294,213 @@ function kubernetes.token(target, opts)
   return token, claims
 end
 
+---------------------------------------------------------------------------------------------------
+-- Read-only cluster reads. Everything below runs kubectl's `get` through `list` or `get`, and
+-- nothing else: pods, node and wait are built on those two.
+
+local READ_OPTS = { namespace = true, all_namespaces = true, selector = true, field_selector = true }
+local WAIT_OPTS = { name = true, namespace = true, all_namespaces = true, selector = true, field_selector = true,
+  condition = true, status = true, timeout = true, every = true }
+local checked = {}
+
+-- Preflight once per target per run: the reads below poll, and the guard need not repeat per poll.
+local function guarded(target)
+  check_target(target)
+  local id = table.concat({ target.context, tostring(target.kubeconfig), tostring(target.issuer),
+    tostring(target.issuer_match), tostring(target.issuer_sha256),
+    type(target.key) == "table" and table.concat(target.key, ",") or tostring(target.key) }, "\0")
+  if not checked[id] then
+    kubernetes.preflight(target)
+    checked[id] = true
+  end
+end
+
+-- An argument that could be read as a kubectl flag is refused, whatever its source.
+local function word(what, v)
+  if type(v) ~= "string" or v == "" then fail(what .. " is a non-empty string") end
+  if v:sub(1, 1) == "-" then fail(string.format("%s %q starts with '-', which kubectl would read as a flag", what, v)) end
+  return v
+end
+
+local function check_opts(what, opts, allowed)
+  if opts == nil then return {} end
+  if type(opts) ~= "table" then fail(what .. " takes an options table") end
+  for k in pairs(opts) do
+    if not allowed[k] then fail(string.format("unknown %s option %s", what, tostring(k))) end
+  end
+  return opts
+end
+
+local function read(target, args, what)
+  local res = kubectl(target, args)
+  if not res:ok() then
+    local err = refused(target, res)
+    if err:find("NotFound", 1, true) or err:find("not found", 1, true) then return nil end
+    if err:lower():find("forbidden", 1, true) then
+      fail(string.format("context %q may not %s: its identity lacks RBAC for it", target.context, what))
+    end
+    fail(string.format("%s on context %q failed: %s", what, target.context, err))
+  end
+  local ok, body = pcall(json.decode, res.stdout)
+  if not ok or type(body) ~= "table" then fail(string.format("%s on context %q answered no JSON", what, target.context)) end
+  return body
+end
+
+--- One object, decoded, or nil when the cluster has none by that name.
+function kubernetes.get(target, kind, name, opts)
+  opts = check_opts("get", opts, { namespace = true })
+  guarded(target)
+  local args = { "get", word("kind", kind), word("name", name), "-o", "json" }
+  if opts.namespace then
+    args[#args + 1] = "-n"
+    args[#args + 1] = word("namespace", opts.namespace)
+  end
+  return read(target, args, "get " .. kind .. " " .. name)
+end
+
+--- Every object of `kind` the selection matches, decoded.
+--- opts: namespace | all_namespaces, selector (-l), field_selector (--field-selector).
+function kubernetes.list(target, kind, opts)
+  opts = check_opts("list", opts, READ_OPTS)
+  if opts.namespace and opts.all_namespaces then fail("list takes namespace or all_namespaces, not both") end
+  guarded(target)
+  local args = { "get", word("kind", kind), "-o", "json" }
+  if opts.namespace then
+    args[#args + 1] = "-n"
+    args[#args + 1] = word("namespace", opts.namespace)
+  elseif opts.all_namespaces then
+    args[#args + 1] = "-A"
+  end
+  if opts.selector then
+    args[#args + 1] = "-l"
+    args[#args + 1] = word("selector", opts.selector)
+  end
+  if opts.field_selector then
+    args[#args + 1] = "--field-selector"
+    args[#args + 1] = word("field_selector", opts.field_selector)
+  end
+  local body = read(target, args, "list " .. kind)
+  return body and body.items or {}
+end
+
+--- A condition's status on any object: "True", "False", "Unknown", or nil when it has none.
+function kubernetes.condition(obj, type_)
+  if type(obj) ~= "table" or type(obj.status) ~= "table" then return nil end
+  for _, c in ipairs(obj.status.conditions or {}) do
+    if c.type == type_ then return c.status, c.reason end
+  end
+  return nil
+end
+
+--- One row per pod the selection matches: namespace, name, owner_kind, owner, phase, ready, restarts.
+--- Without a namespace, the whole cluster.
+function kubernetes.pods(target, opts)
+  opts = check_opts("pods", opts, READ_OPTS)
+  local sel = { selector = opts.selector, field_selector = opts.field_selector }
+  if opts.namespace then sel.namespace = opts.namespace else sel.all_namespaces = true end
+  local rows = {}
+  for _, p in ipairs(kubernetes.list(target, "pod", sel)) do
+    local meta, status = p.metadata or {}, p.status or {}
+    local owner = (meta.ownerReferences or {})[1] or {}
+    local restarts = 0
+    for _, c in ipairs(status.containerStatuses or {}) do restarts = restarts + (c.restartCount or 0) end
+    rows[#rows + 1] = { namespace = meta.namespace, name = meta.name, owner_kind = owner.kind, owner = owner.name,
+      phase = status.phase, ready = kubernetes.condition(p, "Ready"), restarts = restarts }
+  end
+  return rows
+end
+
+local function label(obj)
+  local meta = obj.metadata or {}
+  return meta.namespace and (meta.namespace .. "/" .. tostring(meta.name)) or tostring(meta.name)
+end
+
+--- Wait until a condition holds: on the object `opts.name`, or on every object a selection matches
+--- (at least one). opts: name | namespace, all_namespaces, selector, field_selector; condition
+--- (required); status (default "True"); timeout (default "5m"); every (default "10s"). On timeout,
+--- the error names what has not got there and its last status.
+function kubernetes.wait(target, kind, opts)
+  opts = check_opts("wait", opts, WAIT_OPTS)
+  word("condition", opts.condition)
+  local want, timeout, every = opts.status or "True", opts.timeout or "5m", opts.every or "10s"
+  local behind, broke
+  local function poll()
+    local objs
+    if opts.name then
+      local one = kubernetes.get(target, kind, opts.name, { namespace = opts.namespace })
+      objs = one and { one } or {}
+      if not one then behind = { kind .. " " .. opts.name .. " does not exist" } return false end
+    else
+      objs = kubernetes.list(target, kind, { namespace = opts.namespace, all_namespaces = opts.all_namespaces,
+        selector = opts.selector, field_selector = opts.field_selector })
+      if #objs == 0 then behind = { "no " .. kind .. " matches" } return false end
+    end
+    behind = {}
+    for _, o in ipairs(objs) do
+      local st, reason = kubernetes.condition(o, opts.condition)
+      if st ~= want then
+        behind[#behind + 1] = string.format("%s: %s=%s%s", label(o), opts.condition, tostring(st), reason and (" (" .. reason .. ")") or "")
+      end
+    end
+    return #behind == 0
+  end
+  -- prova.retry treats a raise as "not yet", so a read that fails outright (forbidden, the wrong
+  -- cluster, an unknown kind) stops the wait here and is raised as itself, not polled to a bare
+  -- timeout.
+  local function settled()
+    local ok, done = pcall(poll)
+    if ok then return done end
+    broke = done
+    return true
+  end
+  local ok = pcall(prova.retry, settled, { timeout = timeout, every = every })
+  if broke ~= nil then error(broke, 0) end
+  if not ok then
+    local shown = {}
+    for i = 1, math.min(#(behind or {}), 10) do shown[i] = behind[i] end
+    fail(string.format("%s %s=%s not reached within %s: %s%s", kind, opts.condition, want, timeout,
+      table.concat(shown, "; "), #(behind or {}) > 10 and string.format(" (and %d more)", #behind - 10) or ""))
+  end
+end
+
+--- A Node, as the API answers it, or nil. Its fields are that snapshot; its methods read live:
+---   n:condition(type)          from the snapshot
+---   n:pods(opts)               k8s.pods with spec.nodeName=<node> always joined in
+---   n:wait(opts)               k8s.wait on this node
+---   n:wait("pod", opts)        k8s.wait on the pods on this node
+function kubernetes.node(target, name)
+  local n = kubernetes.get(target, "node", name)
+  if not n then return nil end
+  local on_node = "spec.nodeName=" .. name
+  local function scoped(opts)
+    local o = {}
+    for k, v in pairs(opts or {}) do o[k] = v end
+    o.field_selector = o.field_selector and (on_node .. "," .. o.field_selector) or on_node
+    return o
+  end
+  local methods = {
+    condition = function(self, type_) return kubernetes.condition(self, type_) end,
+    pods = function(_, opts) return kubernetes.pods(target, scoped(check_opts("pods", opts, READ_OPTS))) end,
+    wait = function(_, kind_or_opts, opts)
+      if type(kind_or_opts) == "string" then
+        -- A name reads through get, which takes no field selector, so it could match an object on
+        -- another node: on a node, wait(kind, ...) waits on a selection.
+        if opts and opts.name ~= nil then
+          fail("on a node, wait(kind, opts) waits on a selection, not a name: use k8s.wait with name, or a selector")
+        end
+        local o = scoped(check_opts("wait", opts, WAIT_OPTS))
+        if not o.namespace then o.all_namespaces = true end
+        return kubernetes.wait(target, kind_or_opts, o)
+      end
+      local o = {}
+      for k, v in pairs(check_opts("wait", kind_or_opts, WAIT_OPTS)) do o[k] = v end
+      o.name = name
+      return kubernetes.wait(target, "node", o)
+    end,
+  }
+  return setmetatable(n, { __index = methods })
+end
+
 --- The `cluster` capability: `preflight(target)` passes.
 function kubernetes.capabilities.cluster(target)
   return (pcall(kubernetes.preflight, target))

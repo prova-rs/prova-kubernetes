@@ -93,4 +93,79 @@ kubernetes.capabilities = {}
 ---@return boolean
 function kubernetes.capabilities.cluster(target) end
 
+---@class kubernetes.Selection
+---@field namespace? string
+---@field all_namespaces? boolean   # list only; pods is cluster-wide without a namespace
+---@field selector? string          # -l
+---@field field_selector? string    # --field-selector
+
+---@class kubernetes.WaitOpts: kubernetes.Selection
+---@field name? string              # wait on this object; otherwise on every match (at least one)
+---@field condition string          # e.g. "Ready"
+---@field status? string            # default "True"
+---@field timeout? string           # default "5m"
+---@field every? string             # default "10s"
+
+---@class kubernetes.PodRow
+---@field namespace string
+---@field name string
+---@field owner_kind? string
+---@field owner? string
+---@field phase string
+---@field ready? "True"|"False"|"Unknown"
+---@field restarts integer
+
+---@class kubernetes.Node: table    # the Node as the API answers it (a snapshot); methods read live
+local Node = {}
+--- A condition's status (and reason) from this snapshot.
+---@return string|nil status, string|nil reason
+function Node:condition(type) end
+--- `kubernetes.pods` with spec.nodeName=<this node> always joined into the field selector.
+---@param opts? kubernetes.Selection
+---@return kubernetes.PodRow[]
+function Node:pods(opts) end
+--- `wait(opts)` waits on this node; `wait(kind, opts)` on that kind scheduled on this node.
+---@param kind_or_opts string|kubernetes.WaitOpts
+---@param opts? kubernetes.WaitOpts
+function Node:wait(kind_or_opts, opts) end
+
+--- One object, decoded, or nil when the cluster has none by that name. Runs `kubectl get` only.
+---@param target kubernetes.Target
+---@param kind string
+---@param name string
+---@param opts? { namespace?: string }
+---@return table|nil
+function kubernetes.get(target, kind, name, opts) end
+
+--- Every object of `kind` the selection matches, decoded.
+---@param target kubernetes.Target
+---@param kind string
+---@param opts? kubernetes.Selection
+---@return table[]
+function kubernetes.list(target, kind, opts) end
+
+--- One summary row per pod, cluster-wide unless a namespace is given (`list` over pods).
+---@param target kubernetes.Target
+---@param opts? kubernetes.Selection
+---@return kubernetes.PodRow[]
+function kubernetes.pods(target, opts) end
+
+--- A condition's status ("True"|"False"|"Unknown") and reason on any object, or nil.
+---@param obj table
+---@param type string
+---@return string|nil status, string|nil reason
+function kubernetes.condition(obj, type) end
+
+--- Wait until `condition` has `status` on the named object, or on every match of the selection.
+---@param target kubernetes.Target
+---@param kind string
+---@param opts kubernetes.WaitOpts
+function kubernetes.wait(target, kind, opts) end
+
+--- The Node, or nil: its fields a snapshot, its methods live reads.
+---@param target kubernetes.Target
+---@param name string
+---@return kubernetes.Node|nil
+function kubernetes.node(target, name) end
+
 return kubernetes
