@@ -11,13 +11,15 @@ specs backfill` fails on a proof that no claim backs.
 
 The package has two halves:
 - rendering charts, which needs no cluster;
-- a live cluster behind a guard: minting ServiceAccount tokens, and read-only reads of its objects.
+- a live cluster behind a guard: minting ServiceAccount tokens, reading its objects, and two narrow
+  writes: exec into a pod, and objects inside a namespace the run created.
 
 The proofs come in three groups:
 - **`proofs/kubernetes_test.lua`** proves the render half. It is hermetic and needs only `helm`.
 - **`proofs/token_test.lua`** proves the token half against a stubbed `kubectl`, so it needs only
   `openssl`.
-- **`proofs/reads_test.lua`** proves the reads against a stubbed `kubectl`, and needs nothing.
+- **`proofs/reads_test.lua`** and **`proofs/writes_test.lua`** prove the reads and writes against a
+  stubbed `kubectl`, and need nothing.
 - **`proofs/cluster_test.lua`** proves tokens and reads against a real cluster: one disposable kind
   cluster per run. It needs `docker`, `kind`, `kubectl` and `openssl`, and skips where any is
   missing.
@@ -28,8 +30,8 @@ No proof touches a cluster it didn't create.
 
 <!-- claim: namespace -->
 `require("kubernetes")` returns a table with `helm.template`, `helm.template_argv`, `find`,
-`preflight`, `token`, `capabilities.cluster`, `timeouts`, `get`, `list`, `pods`, `condition`, `wait` and
-`node`.
+`preflight`, `token`, `capabilities.cluster`, `timeouts`, `images`, `get`, `list`, `pods`, `condition`,
+`wait`, `node`, `exec` and `namespace`.
 
 ## Rendering, with no cluster
 
@@ -171,3 +173,42 @@ status = "True", timeout = "5m", every = "10s" })` waits until the condition has
 - **On a node:** `n:wait(opts)` waits on the node itself, and `n:wait(kind, opts)` on that kind
   scheduled on the node, in every namespace unless one is given. `n:wait(kind, opts)` waits on a
   selection, and refuses a `name`, which could match an object on another node.
+
+## Writes: exec, and a namespace the run owns
+
+Two kinds of write, and no others. Nothing here touches an object the run did not make, except a
+pod it execs into.
+
+<!-- claim: writes-exec -->
+`exec(target, { namespace, pod, container? }, argv, { timeout? })` runs argv in the pod as `kubectl
+exec <pod> -n <namespace> [-c <container>] -- argv`, after the target's preflight. It returns stdout,
+trimmed, and on a non-zero exit raises with the exit code and the command's output.
+- An exec is a stream, so it drops `--request-timeout` and is bounded by `timeouts.exec` (default
+  `"5m"`), or the given timeout.
+- The rows `pods` returns are runners: `row:run(argv, { container?, timeout? })` is `exec` in that pod.
+
+<!-- claim: writes-namespace -->
+`namespace(ctx, target, { name_prefix?, labels? })` creates a namespace named
+`<prefix>-<8 random letters>` with `kubectl create`, never `apply`, so an existing one is never
+adopted. It's labelled `app.kubernetes.io/managed-by: prova-kubernetes` plus the given labels, and
+deleted (`--wait=false --ignore-not-found`) when `ctx`'s scope ends. A prefix that isn't a DNS label
+of at most 48 characters is refused, and so is a missing context.
+
+It returns `{ name, apply(manifest), delete() }`:
+- `ns:apply(manifest)` applies YAML text, one object or a list of objects with `kubectl apply -n
+  <name> -f -`, the manifest on stdin.
+- Before anything is applied, `apply` refuses a cluster-scoped kind (the cluster's own list, from
+  `kubectl api-resources`, read once per target), an object naming another namespace, and text that
+  isn't YAML.
+- `ns:delete()` deletes it at once.
+
+<!-- claim: writes-node-run -->
+A node's `n:run(argv, { namespace, image?, timeout? })` runs argv on the node itself, through the
+cluster: `kubectl debug node/<node> -n <namespace> --profile=sysadmin --image=<image> -- chroot
+/host argv`.
+- **Where it runs:** `namespace` must be one `namespace(ctx, target)` created in this run, and
+  anything else is refused before a pod is made.
+- **How it finishes:** it waits for the debug pod to finish, returns its logs trimmed, and deletes
+  the pod, whether the run succeeded or failed. A non-zero exit raises with the exit code and the
+  logs.
+- **Defaults:** the image is `images.debug` (`"busybox:1.37"`), and the bound is `timeouts.exec`.
