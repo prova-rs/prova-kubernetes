@@ -145,6 +145,35 @@ k8s.wait(target, "pod", { namespace = "web", selector = "app=web", condition = "
 To leave completed pods out of a wait, select them out:
 `field_selector = "status.phase!=Succeeded"`.
 
+## Write, narrowly: exec, and a namespace the run owns
+
+Two kinds of write, and nothing else. A proof can exec into a pod, and create, fill and delete a
+namespace it made itself. It never touches cluster-scoped objects or other namespaces.
+
+```lua
+local ns = k8s.namespace(ctx, target, { name_prefix = "netcheck" })   -- deleted when ctx's scope ends
+ns:apply(manifest_yaml)                                 -- namespaced objects only, into ns.name
+k8s.wait(target, "pod", { namespace = ns.name, selector = "app=probe", condition = "Ready" })
+
+k8s.exec(target, { namespace = ns.name, pod = "probe" }, { "curl", "-s", "http://web" })
+k8s.node(target, name):pods({ namespace = "kube-system", selector = "k8s-app=cilium" })[1]
+  :run({ "cilium-dbg", "status", "-o", "json" })          -- a pod row is a runner
+
+k8s.node(target, name):run({ "ip", "route" }, { namespace = ns })     -- on the node itself
+```
+
+**How each one is bounded:**
+- **The namespace:** `k8s.namespace` uses `kubectl create`, so it never adopts an existing
+  namespace. It labels it `app.kubernetes.io/managed-by: prova-kubernetes`, and deletes it at
+  scope end.
+- **`apply`:** refuses cluster-scoped kinds and objects that name another namespace, before
+  anything reaches the cluster.
+- **`exec`:** drops `--request-timeout`, which would cut a stream off, and is bounded by
+  `timeouts.exec` (`"5m"`).
+- **A node's `run`:** goes through the cluster (API server to kubelet), not ssh. It runs a
+  privileged `kubectl debug node` pod (`--profile=sysadmin`, `chroot /host`), only in a namespace
+  `k8s.namespace` made in this run, and removes the pod when it finishes.
+
 ## Develop
 
 ```bash

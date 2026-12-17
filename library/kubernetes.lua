@@ -68,7 +68,7 @@ function kubernetes.find(docs, where) end
 ---@field jwks table                # the cluster's published key set
 ---@field thumbprints string[]      # RFC 7638 thumbprints of its keys
 
----@type { kubectl: string }       # each kubectl call's wall-clock bound, default "60s"
+---@type { kubectl: string, exec: string }   # wall-clock bounds: each kubectl call ("60s"); exec and a node's run ("5m")
 kubernetes.timeouts = {}
 
 --- Confirm `target.context` reaches the pinned cluster: its ServiceAccount issuer, and with
@@ -114,6 +114,12 @@ function kubernetes.capabilities.cluster(target) end
 ---@field phase string
 ---@field ready? "True"|"False"|"Unknown"
 ---@field restarts integer
+local PodRow = {}
+--- `kubernetes.exec` in this pod.
+---@param argv string[]
+---@param opts? { container?: string, timeout?: string }
+---@return string
+function PodRow:run(argv, opts) end
 
 ---@class kubernetes.Node: table    # the Node as the API answers it (a snapshot); methods read live
 local Node = {}
@@ -128,6 +134,12 @@ function Node:pods(opts) end
 ---@param kind_or_opts string|kubernetes.WaitOpts
 ---@param opts? kubernetes.WaitOpts
 function Node:wait(kind_or_opts, opts) end
+--- Run argv on the node itself through a privileged debug pod (chroot /host) in a namespace
+--- `kubernetes.namespace` made in this run; returns stdout and removes the pod.
+---@param argv string[]
+---@param opts { namespace: kubernetes.Namespace, image?: string, timeout?: string }
+---@return string
+function Node:run(argv, opts) end
 
 --- One object, decoded, or nil when the cluster has none by that name. Runs `kubectl get` only.
 ---@param target kubernetes.Target
@@ -167,5 +179,34 @@ function kubernetes.wait(target, kind, opts) end
 ---@param name string
 ---@return kubernetes.Node|nil
 function kubernetes.node(target, name) end
+
+---@type { debug: string }                   # the image a node's run uses, default "busybox:1.37"
+kubernetes.images = {}
+
+---@class kubernetes.Namespace
+---@field name string
+local Namespace = {}
+--- Apply YAML text, one object or a list of objects into this namespace: namespaced kinds only,
+--- none naming another namespace. Returns kubectl's output.
+---@param manifest string|table
+---@return string
+function Namespace:apply(manifest) end
+--- Delete it now (the scope's deletion then finds nothing).
+function Namespace:delete() end
+
+--- Run argv in a pod's container: stdout, trimmed; raises with the exit code and output.
+---@param target kubernetes.Target
+---@param where { namespace: string, pod: string, container?: string }
+---@param argv string[]
+---@param opts? { timeout?: string }
+---@return string
+function kubernetes.exec(target, where, argv, opts) end
+
+--- A namespace this run owns: created fresh, deleted when ctx's scope ends.
+---@param ctx prova.Context
+---@param target kubernetes.Target
+---@param opts? { name_prefix?: string, labels?: table<string, string> }
+---@return kubernetes.Namespace
+function kubernetes.namespace(ctx, target, opts) end
 
 return kubernetes

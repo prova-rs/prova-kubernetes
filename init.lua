@@ -17,7 +17,8 @@
 -- `token` mints only after `preflight` has confirmed the context reaches the pinned cluster: its
 -- ServiceAccount issuer, and optionally a signing key. docs/design/contract.md is the spec.
 
-local kubernetes = { helm = {}, capabilities = {}, timeouts = { kubectl = "60s" } }
+local kubernetes = { helm = {}, capabilities = {}, timeouts = { kubectl = "60s", exec = "5m" },
+  images = { debug = "busybox:1.37" } }
 
 local function list(v)
   if v == nil then return {} end
@@ -165,20 +166,24 @@ local function check_issuer(target, reported)
   fail(string.format("wrong cluster: context %q's issuer is %s, %s", target.context, shown, pinned))
 end
 
--- kubectl against the target only: its context and kubeconfig named, bounded twice over.
-local function kubectl(target, args)
+-- kubectl against the target only: its context and kubeconfig named, bounded twice over. A
+-- streaming call (exec) drops --request-timeout, which would cut a long command off, and keeps
+-- the wall-clock bound.
+local function kubectl(target, args, opts)
+  opts = opts or {}
+  local timeout = opts.timeout or kubernetes.timeouts.kubectl
   local argv = { "kubectl", "--context", target.context }
   if target.kubeconfig then
     argv[#argv + 1] = "--kubeconfig"
     argv[#argv + 1] = target.kubeconfig
   end
-  argv[#argv + 1] = "--request-timeout=30s"
+  if not opts.streaming then argv[#argv + 1] = "--request-timeout=30s" end
   for _, a in ipairs(args) do argv[#argv + 1] = a end
-  local ok, res = pcall(shell.run, argv, { timeout = kubernetes.timeouts.kubectl })
+  local ok, res = pcall(shell.run, argv, { timeout = timeout, stdin = opts.stdin })
   if not ok then
     if tostring(res):find("timed out", 1, true) then
       fail(string.format("kubectl on context %q timed out after %s (a login that prompts or hangs ends here)",
-        target.context, kubernetes.timeouts.kubectl))
+        target.context, timeout))
     end
     fail("kubectl on context " .. string.format("%q", target.context) .. " did not run: " .. first_line(tostring(res)))
   end
@@ -302,6 +307,11 @@ local READ_OPTS = { namespace = true, all_namespaces = true, selector = true, fi
 local WAIT_OPTS = { name = true, namespace = true, all_namespaces = true, selector = true, field_selector = true,
   condition = true, status = true, timeout = true, every = true }
 local checked = {}
+-- Namespaces k8s.namespace created in this run, and each target's cluster-scoped kinds.
+local owned = {}
+local cluster_kinds = {}
+local function trimmed(s) return ((s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function scoped_ns(target, name) return target.context .. "\0" .. tostring(target.kubeconfig) .. "\0" .. name end
 
 -- Preflight once per target per run: the reads below poll, and the guard need not repeat per poll.
 local function guarded(target)
@@ -404,8 +414,16 @@ function kubernetes.pods(target, opts)
     local owner = (meta.ownerReferences or {})[1] or {}
     local restarts = 0
     for _, c in ipairs(status.containerStatuses or {}) do restarts = restarts + (c.restartCount or 0) end
-    rows[#rows + 1] = { namespace = meta.namespace, name = meta.name, owner_kind = owner.kind, owner = owner.name,
+    local row = { namespace = meta.namespace, name = meta.name, owner_kind = owner.kind, owner = owner.name,
       phase = status.phase, ready = kubernetes.condition(p, "Ready"), restarts = restarts }
+    rows[#rows + 1] = setmetatable(row, { __index = {
+      --- exec in this pod: opts.container, opts.timeout.
+      run = function(self, argv, run_opts)
+        run_opts = check_opts("run", run_opts, { container = true, timeout = true })
+        return kubernetes.exec(target, { namespace = self.namespace, pod = self.name, container = run_opts.container },
+          argv, { timeout = run_opts.timeout })
+      end,
+    } })
   end
   return rows
 end
@@ -479,6 +497,43 @@ function kubernetes.node(target, name)
     return o
   end
   local methods = {
+    --- Run argv on the node itself, through the cluster (a privileged `kubectl debug node` pod
+    --- that chroots into the host), in a namespace this run owns; returns stdout and removes the pod.
+    run = function(_, argv, opts)
+      opts = check_opts("run", opts, { namespace = true, image = true, timeout = true })
+      local ns = opts.namespace
+      if type(ns) ~= "table" or type(ns.name) ~= "string" or not owned[scoped_ns(target, ns.name)] then
+        fail("a node's run starts a privileged debug pod: give it opts.namespace from k8s.namespace(ctx, target)")
+      end
+      if type(argv) ~= "table" or #argv == 0 then fail("run takes an argv table") end
+      local args = { "debug", "node/" .. word("node", name), "-n", ns.name, "--profile=sysadmin",
+        "--image=" .. word("image", opts.image or kubernetes.images.debug), "--", "chroot", "/host" }
+      for _, a in ipairs(argv) do args[#args + 1] = tostring(a) end
+      local res = kubectl(target, args)
+      local said = (res.stdout or "") .. (res.stderr or "")
+      if not res:ok() then fail(string.format("debug node %s on context %q failed: %s", name, target.context, first_line(said))) end
+      local pod = said:match("pod (%S+) with container")
+      if not pod then fail(string.format("debug node %s named no pod: %s", name, first_line(said))) end
+      local finished, phase, code
+      local waited = pcall(prova.retry, function()
+        local p = kubernetes.get(target, "pod", pod, { namespace = ns.name })
+        phase = p and p.status and p.status.phase
+        local cs = p and p.status and (p.status.containerStatuses or {})[1]
+        code = cs and cs.state and cs.state.terminated and cs.state.terminated.exitCode
+        finished = phase == "Succeeded" or phase == "Failed"
+        return finished
+      end, { timeout = opts.timeout or kubernetes.timeouts.exec, every = "2s" })
+      local logs = kubectl(target, { "logs", pod, "-n", ns.name })
+      kubectl(target, { "delete", "pod", pod, "-n", ns.name, "--wait=false", "--ignore-not-found" })
+      if not waited or not finished then
+        fail(string.format("run on node %s did not finish within %s (pod %s/%s was %s)", name,
+          opts.timeout or kubernetes.timeouts.exec, ns.name, pod, tostring(phase)))
+      end
+      if phase ~= "Succeeded" then
+        fail(string.format("run on node %s exited %s:\n%s", name, tostring(code), trimmed((logs.stdout or "") .. (logs.stderr or ""))))
+      end
+      return trimmed(logs.stdout)
+    end,
     condition = function(self, type_) return kubernetes.condition(self, type_) end,
     pods = function(_, opts) return kubernetes.pods(target, scoped(check_opts("pods", opts, READ_OPTS))) end,
     wait = function(_, kind_or_opts, opts)
@@ -499,6 +554,138 @@ function kubernetes.node(target, name)
     end,
   }
   return setmetatable(n, { __index = methods })
+end
+
+---------------------------------------------------------------------------------------------------
+-- Writes. Exactly two kinds: exec into a pod, and objects inside a namespace this run created
+-- (which it deletes at scope end). Nothing here touches an object the run did not make.
+
+
+
+local function write(target, args, what, opts)
+  local res = kubectl(target, args, opts)
+  if not res:ok() then
+    local err = refused(target, res)
+    if err:lower():find("forbidden", 1, true) then
+      fail(string.format("context %q may not %s: its identity lacks RBAC for it", target.context, what))
+    end
+    fail(string.format("%s on context %q failed: %s", what, target.context, err))
+  end
+  return trimmed(res.stdout)
+end
+
+--- Run argv in a pod's container; returns its stdout, trimmed, and raises with its output on a
+--- non-zero exit. where: { namespace, pod, container? }. opts.timeout defaults to timeouts.exec.
+function kubernetes.exec(target, where, argv, opts)
+  where = check_opts("exec", where, { namespace = true, pod = true, container = true })
+  opts = check_opts("exec", opts, { timeout = true })
+  if type(argv) ~= "table" or #argv == 0 then fail("exec takes an argv table") end
+  guarded(target)
+  local ns, pod = word("namespace", where.namespace), word("pod", where.pod)
+  local args = { "exec", pod, "-n", ns }
+  if where.container then
+    args[#args + 1] = "-c"
+    args[#args + 1] = word("container", where.container)
+  end
+  args[#args + 1] = "--"
+  for _, a in ipairs(argv) do args[#args + 1] = tostring(a) end
+  local res = kubectl(target, args, { streaming = true, timeout = opts.timeout or kubernetes.timeouts.exec })
+  if not res:ok() then
+    refused(target, res)
+    fail(string.format("exec in %s/%s on context %q exited %s:\n%s", ns, pod, target.context, tostring(res.code),
+      trimmed((res.stderr or "") .. (res.stdout or ""))))
+  end
+  return trimmed(res.stdout)
+end
+
+
+-- The kinds the cluster serves outside any namespace, read once per target.
+local function cluster_scoped(target)
+  local key = target.context .. "\0" .. tostring(target.kubeconfig)
+  if not cluster_kinds[key] then
+    local out = write(target, { "api-resources", "--namespaced=false", "--no-headers" }, "list cluster-scoped kinds")
+    local kinds = {}
+    for line in out:gmatch("[^\n]+") do
+      local kind = line:match("(%S+)%s*$")
+      if kind then kinds[kind] = true end
+    end
+    cluster_kinds[key] = kinds
+  end
+  return cluster_kinds[key]
+end
+
+local function documents(manifest)
+  if type(manifest) == "string" then
+    local ok, docs = pcall(yaml.decode_all, manifest)
+    if not ok then fail("apply: the manifest is not YAML: " .. first_line(tostring(docs))) end
+    return docs
+  elseif type(manifest) == "table" and manifest.kind then
+    return { manifest }
+  elseif type(manifest) == "table" then
+    return manifest
+  end
+  fail("apply takes a manifest: YAML text, one object, or a list of objects")
+end
+
+-- A DNS label: lowercase letters, digits and '-', starting and ending alphanumeric.
+local function dns_label(s)
+  return type(s) == "string" and s:match("^[a-z0-9][-a-z0-9]*$") ~= nil and s:sub(-1) ~= "-"
+end
+
+--- A namespace this run owns: created now (never an existing one adopted), deleted when `ctx`'s
+--- scope ends. Returns { name, apply(manifest), delete() }; apply admits only namespaced objects
+--- in it. opts: name_prefix (default "prova"), labels.
+function kubernetes.namespace(ctx, target, opts)
+  opts = check_opts("namespace", opts, { name_prefix = true, labels = true })
+  if type(ctx) ~= "table" and type(ctx) ~= "userdata" then
+    fail("namespace takes a context first: its scope deletes the namespace")
+  end
+  local prefix = opts.name_prefix or "prova"
+  if not dns_label(prefix) or #prefix > 48 then
+    fail("name_prefix is lowercase letters, digits and '-', at most 48 characters")
+  end
+  local labels = { ["app.kubernetes.io/managed-by"] = "prova-kubernetes" }
+  for k, v in pairs(opts.labels or {}) do
+    if type(k) ~= "string" or type(v) ~= "string" then fail("labels map strings to strings") end
+    labels[k] = v
+  end
+  guarded(target)
+  local suffix = {}
+  for i = 1, 8 do suffix[i] = string.char(("a"):byte() + math.random(0, 25)) end
+  local name = prefix .. "-" .. table.concat(suffix)
+  write(target, { "create", "-f", "-" }, "create namespace " .. name,
+    { stdin = json.encode({ apiVersion = "v1", kind = "Namespace", metadata = { name = name, labels = labels } }) })
+  owned[scoped_ns(target, name)] = true
+  ctx:defer(function()
+    local res = kubectl(target, { "delete", "namespace", name, "--wait=false", "--ignore-not-found" })
+    if not res:ok() then
+      io.stderr:write(string.format("kubernetes: could not delete namespace %s on context %q: %s\n", name, target.context,
+        first_line(res.stderr)))
+    end
+  end)
+
+  local ns = { name = name }
+  --- Apply a manifest into this namespace: namespaced objects only, none naming another namespace.
+  function ns:apply(manifest)
+    local docs = documents(manifest)
+    local scoped = cluster_scoped(target)
+    for i, d in ipairs(docs) do
+      if type(d) ~= "table" or type(d.kind) ~= "string" then fail(string.format("apply: document %d has no kind", i)) end
+      if scoped[d.kind] then
+        fail(string.format("apply: %s is cluster-scoped; a namespace's apply takes namespaced objects only", d.kind))
+      end
+      local meta = type(d.metadata) == "table" and d.metadata or {}
+      if meta.namespace ~= nil and meta.namespace ~= name then
+        fail(string.format("apply: %s %s names namespace %s, not %s", d.kind, tostring(meta.name), tostring(meta.namespace), name))
+      end
+    end
+    return write(target, { "apply", "-n", name, "-f", "-" }, "apply into " .. name, { stdin = yaml.encode_all(docs) })
+  end
+  --- Delete it now, without waiting; the scope's deletion then finds nothing to do.
+  function ns:delete()
+    write(target, { "delete", "namespace", name, "--wait=false", "--ignore-not-found" }, "delete namespace " .. name)
+  end
+  return ns
 end
 
 --- The `cluster` capability: `preflight(target)` passes.

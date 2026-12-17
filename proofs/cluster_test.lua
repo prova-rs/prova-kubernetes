@@ -180,3 +180,58 @@ prova.test("reads against a real cluster: the node, its pods, a ConfigMap, and w
   t:expect(ca.data["ca.crt"]):contains("BEGIN CERTIFICATE")
   t:expect(k8s.get(c.target, "configmap", "absent", { namespace = "kube-system" })):is_nil()
 end)
+
+local SLEEPER = {
+  apiVersion = "v1", kind = "Pod", metadata = { name = "sleeper", labels = { app = "sleeper" } },
+  spec = { terminationGracePeriodSeconds = 0,
+    containers = { { name = "main", image = "busybox:1.37", command = { "sleep", "3600" } } } },
+}
+
+prova.test("a namespace is the run's own: created fresh, admits only its namespaced objects, deleted at scope end", { requires = NEEDS, covers = C .. "writes-namespace" }, function(t)
+  local c = t:use(cluster)
+  local deferred = {}
+  local scope = { defer = function(_, fn) deferred[#deferred + 1] = fn end }
+  local ns = k8s.namespace(scope, c.target, { name_prefix = "proof", labels = { purpose = "namespace-proof" } })
+  t:expect(ns.name):matches("^proof%-[a-z]+$")
+  local made = k8s.get(c.target, "namespace", ns.name)
+  t:expect(made.metadata.labels["app.kubernetes.io/managed-by"]):equals("prova-kubernetes")
+  t:expect(made.metadata.labels.purpose):equals("namespace-proof")
+  ns:apply("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: one\ndata:\n  k: v\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: two\n")
+  t:expect(k8s.get(c.target, "configmap", "one", { namespace = ns.name }).data.k):equals("v")
+  t:expect(k8s.get(c.target, "configmap", "two", { namespace = ns.name })):never():is_nil()
+  local ok, err = pcall(ns.apply, ns, { apiVersion = "rbac.authorization.k8s.io/v1", kind = "ClusterRole", metadata = { name = "nope" } })
+  t:expect(ok):is_false()
+  t:expect(tostring(err)):contains("ClusterRole is cluster-scoped")
+  ok, err = pcall(ns.apply, ns, { apiVersion = "v1", kind = "ConfigMap", metadata = { name = "x", namespace = "default" } })
+  t:expect(ok):is_false()
+  t:expect(tostring(err)):contains("names namespace default")
+  t:expect(k8s.get(c.target, "clusterrole", "nope"), "nothing cluster-scoped was made"):is_nil()
+  for i = #deferred, 1, -1 do deferred[i]() end
+  local gone = k8s.get(c.target, "namespace", ns.name)
+  t:expect(gone == nil or gone.status.phase == "Terminating", "deleted at scope end"):is_true()
+end)
+
+prova.test("exec runs in a pod, a pod row runs the same, and a failing command raises with its output", { requires = NEEDS, covers = C .. "writes-exec" }, function(t)
+  local c = t:use(cluster)
+  local ns = k8s.namespace(t, c.target)
+  ns:apply(SLEEPER)
+  k8s.wait(c.target, "pod", { name = "sleeper", namespace = ns.name, condition = "Ready", timeout = "3m", every = "2s" })
+  t:expect(k8s.exec(c.target, { namespace = ns.name, pod = "sleeper" }, { "cat", "/etc/hostname" })):equals("sleeper")
+  t:expect(k8s.exec(c.target, { namespace = ns.name, pod = "sleeper", container = "main" }, { "echo", "it's" })):equals("it's")
+  local row = k8s.pods(c.target, { namespace = ns.name })[1]
+  t:expect(row:run({ "echo", "from a row" })):equals("from a row")
+  local ok, err = pcall(k8s.exec, c.target, { namespace = ns.name, pod = "sleeper" }, { "sh", "-c", "echo broke >&2; exit 3" })
+  t:expect(ok):is_false()
+  t:expect(tostring(err), "kubectl passes the command's own exit code through"):contains("exited 3")
+  t:expect(tostring(err)):contains("broke")
+end)
+
+prova.test("a node's run executes on the host through a debug pod in a namespace the run owns", { requires = NEEDS, covers = C .. "writes-node-run" }, function(t)
+  local c = t:use(cluster)
+  local ns = k8s.namespace(t, c.target)
+  local n = k8s.node(c.target, k8s.list(c.target, "node")[1].metadata.name)
+  t:expect(n:run({ "cat", "/etc/os-release" }, { namespace = ns, timeout = "3m" })):contains("ID=")
+  local ok, err = pcall(n.run, n, { "true" }, { namespace = { name = "default" } })
+  t:expect(ok):is_false()
+  t:expect(tostring(err)):contains("give it opts.namespace from k8s.namespace")
+end)
